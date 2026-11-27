@@ -66,6 +66,7 @@ def load_customers(path, cfg):
                     return k
         raise SystemExit(f"Customer file is missing a '{names[0]}' column.")
 
+    strict_ix = next((k for k, h in enumerate(header) if h.startswith('strict') or h.startswith('must')), None)
     has_code = any(h == 'code' for h in header)
     if has_code:
         ix = dict(name=col('name'), city=col('city'), team=col('team'), mins=col('time in home'),
@@ -101,8 +102,14 @@ def load_customers(path, cfg):
                 after, late, depart = hm(r[ix['after']]), hm(r[ix['late']]), hm(r[ix['dep']])
         except ValueError as e:
             raise SystemExit(f"Line {line_no} ({name}): {e}")
+        strict = r[strict_ix].strip().upper() if strict_ix is not None else ''
+        if strict in ('YES', 'X', '1', 'TRUE'):
+            strict = 'Y'
+        if strict not in ('', 'Y', 'A', 'D'):
+            raise SystemExit(f"Line {line_no} ({name}): Strict must be blank, Y (honor all times), "
+                             "A (arrival only) or D (leave-before only).")
         customers.append(dict(
-            name=name, city=city, pref=team if team else None,
+            strict=strict, name=name, city=city, pref=team if team else None,
             minutes=int(r[ix['mins']]), after=after, late=late,
             depart=depart, type=r[ix['type']].strip().upper()))
     for c in customers:
@@ -196,6 +203,9 @@ def describe(problem, assign, travel_source, target):
                 notes.append(f"{late} min after 'Arrive no later than'")
             if over:
                 notes.append(f"{over} min past 'Depart before'")
+            sm = c.get('strict', '')
+            if (sm in ('Y', 'A') and (early or late)) or (sm in ('Y', 'D') and over):
+                notes.insert(0, "STRICT TIME NOT MET")
             if notes:
                 notes_total += 1
             if c['pref'] and c['pref'] != t:
@@ -264,6 +274,19 @@ def main():
     seconds = args.seconds or cfg['search_seconds']
     print(f"Searching for the best routes ({seconds} seconds)...")
     cost, assign = solve(problem, seconds=seconds, workers=args.workers)
+    for attempt in range(1, 4):                  # times marked Strict must be met: keep searching if not
+        broken = problem.strict_violations(assign)
+        if not broken:
+            break
+        print(f"Search {attempt}: {len(broken)} Strict time(s) not met yet; searching again...")
+        cost2, assign2 = solve(problem, seconds=seconds, workers=args.workers, seed=1000 + 100 * attempt)
+        if cost2 < cost:
+            cost, assign = cost2, assign2
+    broken = problem.strict_violations(assign)
+    if broken:
+        print("WARNING - these Strict times could NOT be met: "
+              + "; ".join(f"{n} ({w})" for n, w in broken)
+              + ". Try fewer customers on that team, more teams, or change the times.")
     if cost >= 1_000_000:
         print("Could not satisfy the basic rules (every team used / Type I and O on their allowed teams). Check the team setup.")
 

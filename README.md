@@ -31,6 +31,11 @@ Name, City, Team, Time In Home, Code, Arrive After, Arrive No Later than, Depart
   Code **C** = custom: put Arrive After, Arrive No Later than and Depart before in the three
   columns right after Code. Times can be `0800` or `08:00`. An unknown code stops the run with an
   error naming the customer. (Old files with no Code column still work.)
+* **Strict** (optional last column): `Y` = the customer's Arrive After / Arrive No Later / Depart Before
+  times must ALL be met; `A` = arrival times only; `D` = leave-before only. Blank = the usual soft
+  rule (weighted by Type). A Strict time is never traded for driving time or balance; if it
+  truly can't be met the run prints a WARNING naming the customer and marks the row
+  "STRICT TIME NOT MET".
 * **City**: a short code from `city_abbr.json` (e.g. `jol`), or a full name like `Homer Glen, IL`
   (state optional; defaults to IL). To add a code, add a line to `city_abbr.json`; a new city also
   needs a line in `city_coords.json`.

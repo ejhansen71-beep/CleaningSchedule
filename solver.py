@@ -28,6 +28,7 @@ import time
 from travel import _haversine, _load_coords, city_key
 
 BIG = 1_000_000
+STRICT = 1000      # a minute past a time marked Strict costs this much more than the same minute otherwise
 
 
 def _hm(text):
@@ -72,6 +73,21 @@ class Problem:
         self.priority_teams = allowed
         self.priority_set = set(allowed)
 
+    def strict_violations(self, assign):
+        """Customers marked Strict whose marked time is broken: [(name, what)]."""
+        out = []
+        for t in self.teams:
+            if not assign[t]:
+                continue
+            for i, leg, start, end, early, late, over in self.run_team(t, tuple(assign[t]))[3]:
+                c = self.customers[i]
+                s = c.get('strict', '')
+                if s in ('Y', 'A') and (early or late):
+                    out.append((c['name'], 'arrival time'))
+                if s in ('Y', 'D') and over:
+                    out.append((c['name'], 'leave-before time'))
+        return out
+
     def duration(self, cust, team):
         return int(math.floor(cust['minutes'] * self.base / self.team_sizes[team] + 0.5))
 
@@ -94,7 +110,9 @@ class Problem:
             late = max(0, start - c['late'])
             over = max(0, end - c['depart'])
             w = c['w']
-            pen += (early + late + over) * w
+            s = c.get('strict', '')
+            pen += (early + late) * w * (STRICT if s in ('Y', 'A') else 1)
+            pen += over * w * (STRICT if s in ('Y', 'D') else 1)
             stops.append((i, leg, start, end, early, late, over))
             cur, prev = end, c['city']
         leg = self.travel.minutes(prev, self.office, cur)
@@ -241,10 +259,10 @@ def _worker(args):
     return best_cost, best
 
 
-def solve(problem, seconds=90, workers=None):
+def solve(problem, seconds=90, workers=None, seed=1000):
     workers = workers or max(1, (mp.cpu_count() or 2) - 1)
     problem.memo.clear()
-    jobs = [(problem, 1000 + k, seconds, 15000) for k in range(workers)]
+    jobs = [(problem, seed + k, seconds, 15000) for k in range(workers)]
     if workers == 1:
         results = [_worker(jobs[0])]
     else:
