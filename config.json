@@ -124,5 +124,6 @@
   "finish_target": "16:00",
   "over_target_penalty": 1,
   "balance_penalty": 0.25,
-  "balance_radius_miles": 20
+  "balance_radius_miles": 20,
+  "default_teams": "all"
 }

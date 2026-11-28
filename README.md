@@ -13,7 +13,7 @@ can have 2 or 3 people on a given day, so it asks:
 1. **Which teams are working today** (e.g. 1,2,4,6, or `all`)
 2. **Which of those have 3 people** (e.g. 1,2) - the rest have 2
 
-and then schedules **tomorrow**. Your last answers are offered as defaults next time.
+and then schedules **tomorrow**. The default is **all teams** (`default_teams` in `config.json`); your last answer for which teams have 3 people is offered as the default.
 No questions asked: `python3 build_schedule.py --teams 1,2,4,6 --large 1,2`
 A different day: `--date 2026-11-16`. Longer search: `--seconds 180`.
 
@@ -36,6 +36,9 @@ Name, City, Team, Time In Home, Code, Arrive After, Arrive No Later than, Depart
   rule (weighted by Type). A Strict time is never traded for driving time or balance; if it
   truly can't be met the run prints a WARNING naming the customer and marks the row
   "STRICT TIME NOT MET".
+* **Team** (the client's team): `3` = preferred team; `3!` = must be Team 3 (locked). A locked
+  customer is never moved to another team. If their team isn't working that day (or can't take
+  their Type) they are left off the schedule and listed as NOT SCHEDULED.
 * **City**: a short code from `city_abbr.json` (e.g. `jol`), or a full name like `Homer Glen, IL`
   (state optional; defaults to IL). To add a code, add a line to `city_abbr.json`; a new city also
   needs a line in `city_coords.json`.

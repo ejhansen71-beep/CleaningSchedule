@@ -87,6 +87,10 @@ def load_customers(path, cfg):
         if ',' not in city:
             city = f"{city.title()}, {cfg['default_state']}"
         team = r[ix['team']].strip()
+        lock = team.endswith('!')            # "3!" = must be on team 3
+        team = team.rstrip('!').strip()
+        if lock and not team:
+            raise SystemExit(f"Line {line_no} ({name}): Team '!' needs a team number, like 3!")
         try:
             if has_code:
                 code = r[ix['code']].strip().upper()
@@ -109,7 +113,7 @@ def load_customers(path, cfg):
             raise SystemExit(f"Line {line_no} ({name}): Strict must be blank, Y (honor all times), "
                              "A (arrival only) or D (leave-before only).")
         customers.append(dict(
-            strict=strict, name=name, city=city, pref=team if team else None,
+            strict=strict, lock=lock, name=name, city=city, pref=team if team else None,
             minutes=int(r[ix['mins']]), after=after, late=late,
             depart=depart, type=r[ix['type']].strip().upper()))
     for c in customers:
@@ -139,14 +143,12 @@ def get_teams(args, cfg):
     teams_text, large_text = args.teams, args.large
     if teams_text is None:
         if not sys.stdin.isatty():
-            teams_text = ",".join(last.get('teams', []))
+            teams_text = cfg.get('default_teams', 'all')
             large_text = ",".join(last.get('large', [])) if large_text is None else large_text
-            if not teams_text:
-                raise SystemExit("Pass --teams and --large, or run from a terminal so I can ask.")
         else:
             print(f"Teams: {', '.join(roster)}")
             teams_text = ask("Which teams are working today (comma separated, or 'all')",
-                             ",".join(last.get('teams', [])) or None)
+                             cfg.get('default_teams', 'all'))
             if teams_text.strip().lower() == 'all':
                 teams_text = ",".join(roster)
             chosen = [t.strip() for t in teams_text.split(',') if t.strip()]
@@ -208,6 +210,8 @@ def describe(problem, assign, travel_source, target):
                 notes.insert(0, "STRICT TIME NOT MET")
             if notes:
                 notes_total += 1
+            if c['lock'] and c['pref'] == t:
+                notes.append(f"Team {t} locked")
             if c['pref'] and c['pref'] != t:
                 moved += 1
                 if c['pref'] in p.team_sizes:
@@ -262,6 +266,19 @@ def main():
 
     customers = load_customers(args.customers, cfg)
     team_sizes = get_teams(args, cfg)
+    # A customer locked to a team (Team column like "3!") is never moved: if that team isn't
+    # working that day, or can't take their Type, they are left off the schedule and listed.
+    skipped = []
+    keep = []
+    allowed = {str(x) for x in cfg.get('priority_allowed_teams', [])}
+    for c in customers:
+        if c['lock'] and c['pref'] not in team_sizes:
+            skipped.append((c['name'], f"locked to Team {c['pref']}, which is not working"))
+        elif c['lock'] and c['type'] in cfg.get('priority_types', []) and c['pref'] not in allowed:
+            skipped.append((c['name'], f"Type {c['type']} cannot go on locked Team {c['pref']}"))
+        else:
+            keep.append(c)
+    customers = keep
 
     cities = [cfg['office']] + sorted({c['city'] for c in customers if c['city'] != cfg['office']})
     travel, source = build_travel(cities, cfg, target, force_estimate=args.estimate)
@@ -276,12 +293,15 @@ def main():
     cost, assign = solve(problem, seconds=seconds, workers=args.workers)
     for attempt in range(1, 4):                  # times marked Strict must be met: keep searching if not
         broken = problem.strict_violations(assign)
-        if not broken:
+        if not broken and not problem.lock_violations(assign):
             break
         print(f"Search {attempt}: {len(broken)} Strict time(s) not met yet; searching again...")
         cost2, assign2 = solve(problem, seconds=seconds, workers=args.workers, seed=1000 + 100 * attempt)
         if cost2 < cost:
             cost, assign = cost2, assign2
+    wrong = problem.lock_violations(assign)
+    if wrong:
+        print("WARNING - these customers are locked to a team but could not be put on it: " + ", ".join(wrong))
     broken = problem.strict_violations(assign)
     if broken:
         print("WARNING - these Strict times could NOT be met: "
@@ -291,6 +311,9 @@ def main():
         print("Could not satisfy the basic rules (every team used / Type I and O on their allowed teams). Check the team setup.")
 
     md, rows, total_travel, outside = describe(problem, assign, source, target)
+    if skipped:
+        md += "\n**NOT SCHEDULED (locked team):** " + "; ".join(f"{n} ({why})" for n, why in skipped) + "\n"
+        print("NOT SCHEDULED: " + "; ".join(f"{n} ({why})" for n, why in skipped))
     print("\n" + md)
 
     out_dir = os.path.join(HERE, 'output')

@@ -28,6 +28,7 @@ import time
 from travel import _haversine, _load_coords, city_key
 
 BIG = 1_000_000
+LOCK = 10_000_000   # a customer whose team is locked on another team
 STRICT = 1000      # a minute past a time marked Strict costs this much more than the same minute otherwise
 
 
@@ -63,6 +64,7 @@ class Problem:
         tie = cfg.get('same_rank_tiebreak_per_minute', 0)
         for c in customers:
             c['w'] = self.weights[c['type']] + c['minutes'] * tie
+            c['lock'] = bool(c.get('lock') and c.get('pref'))
         self.priority_types = set(cfg.get('priority_types', []))
         allowed = [t for t in self.teams if t in [str(x) for x in cfg.get('priority_allowed_teams', [])]]
         self.priority_warning = None
@@ -72,6 +74,11 @@ class Problem:
             allowed = list(self.teams)
         self.priority_teams = allowed
         self.priority_set = set(allowed)
+
+    def lock_violations(self, assign):
+        """Customers whose locked team (Team column ending in !) isn't the team they got."""
+        return [self.customers[i]['name'] for t in self.teams for i in assign[t]
+                if self.customers[i]['lock'] and self.customers[i]['pref'] != t]
 
     def strict_violations(self, assign):
         """Customers marked Strict whose marked time is broken: [(name, what)]."""
@@ -142,9 +149,10 @@ class Problem:
             if not any(self.customers[i]['far'] for i in route):   # far routes aren't evened out
                 finishes.append(last_out)
             for i in route:
-                pref = self.customers[i]['pref']
+                c = self.customers[i]
+                pref = c['pref']
                 if pref and pref != team:
-                    total += self.pref_pen
+                    total += LOCK if c['lock'] else self.pref_pen
             if team not in self.priority_set:
                 if any(self.customers[i]['type'] in self.priority_types for i in route):
                     total += BIG
@@ -178,7 +186,9 @@ def _neighbor(p, a, rng):
         k = rng.randrange(len(b[t1]))
         i = b[t1].pop(k)
         c = p.customers[i]
-        if c['pref'] in p.team_sizes and rng.random() < 0.3:
+        if c['lock'] and c['pref'] in p.team_sizes:
+            t2 = c['pref']
+        elif c['pref'] in p.team_sizes and rng.random() < 0.3:
             t2 = c['pref']
         elif c['type'] in p.priority_types:
             t2 = rng.choice(p.priority_teams)
