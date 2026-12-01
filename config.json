@@ -53,8 +53,8 @@
   ],
   "priority_allowed_teams": [
     "1",
-    "2",
     "4",
+    "2",
     "6"
   ],
   "same_rank_tiebreak_per_minute": 0.002,
@@ -124,6 +124,21 @@
   "finish_target": "16:00",
   "over_target_penalty": 1,
   "balance_penalty": 0.25,
-  "balance_radius_miles": 20,
-  "default_teams": "all"
+  "balance_radius_miles": 10,
+  "default_teams": "all",
+  "large_team_preference": [
+    "1",
+    "4",
+    "2",
+    "6",
+    "3",
+    "5"
+  ],
+  "large_rank_penalty": 20,
+  "priority_rank_penalty": 10,
+  "travel_weight": 3,
+  "cluster_miles": 18,
+  "cluster_penalty": 100,
+  "region_miles": 8,
+  "split_penalty": 400
 }

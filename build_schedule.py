@@ -4,7 +4,7 @@
 Usage:
     python3 build_schedule.py                       # asks which teams are working, schedules tomorrow
     python3 build_schedule.py --date 2026-11-16     # a specific day
-    python3 build_schedule.py --teams 1,2,4,6 --large 1,2   # no questions asked
+    python3 build_schedule.py --teams 1,2,4,6 --large 2     # no questions asked (2 teams get 3 people; the program picks which)
     python3 build_schedule.py --customers my_week.csv --seconds 120
 
 See README.md for the customer file format and the travel-time options.
@@ -137,44 +137,47 @@ def ask(prompt, default=None):
 
 
 def get_teams(args, cfg):
-    """Which of the company's teams work today, and how many people are on each (2 or 3)."""
+    """Which of the company's teams work today, and HOW MANY of them have 3 people.
+    The program decides which teams get the third person (see solver.py)."""
     roster = [str(t) for t in cfg['all_teams']]
     last = load_last()
+    last_n = last.get('large_count', len(last.get('large', [])) if isinstance(last.get('large'), list) else 0)
     teams_text, large_text = args.teams, args.large
     if teams_text is None:
         if not sys.stdin.isatty():
             teams_text = cfg.get('default_teams', 'all')
-            large_text = ",".join(last.get('large', [])) if large_text is None else large_text
+            large_text = str(last_n) if large_text is None else large_text
         else:
             print(f"Teams: {', '.join(roster)}")
             teams_text = ask("Which teams are working today (comma separated, or 'all')",
                              cfg.get('default_teams', 'all'))
-            if teams_text.strip().lower() == 'all':
-                teams_text = ",".join(roster)
-            chosen = [t.strip() for t in teams_text.split(',') if t.strip()]
-            large_text = ask(f"Of those, which have {cfg['large_team_size']} people? "
-                             f"(the rest have {cfg['base_team_size']}; blank = none)",
-                             ",".join(t for t in last.get('large', []) if t in chosen) or None)
+            large_text = ask(f"How many of the working teams will have {cfg['large_team_size']} people? "
+                             f"(the rest have {cfg['base_team_size']}; the program picks which)", str(last_n))
+    elif large_text is None:
+        large_text = str(last_n)
     if teams_text.strip().lower() == 'all':
         teams_text = ",".join(roster)
     labels = [t.strip() for t in teams_text.split(',') if t.strip()]
-    large = [t.strip() for t in (large_text or '').split(',') if t.strip()]
     for t in labels:
         if t not in roster:
             raise SystemExit(f"Team '{t}' isn't one of your teams ({', '.join(roster)}). Edit all_teams in config.json to change the list.")
     if len(set(labels)) != len(labels):
         raise SystemExit("Each team can only be listed once.")
-    for t in large:
-        if t not in labels:
-            raise SystemExit(f"Team {t} is marked as {cfg['large_team_size']} people but isn't working today ({', '.join(labels)}).")
+    try:
+        n_large = int((large_text or '0').strip() or 0)
+    except ValueError:
+        raise SystemExit(f"'{large_text}': enter how many teams will have {cfg['large_team_size']} people, as a number (like 2).")
+    if not 0 <= n_large <= len(labels):
+        raise SystemExit(f"{n_large} teams can't have {cfg['large_team_size']} people when only {len(labels)} teams are working.")
     with open(LAST_RUN, 'w') as f:
-        json.dump({'teams': labels, 'large': large}, f)
-    return {t: (cfg['large_team_size'] if t in large else cfg['base_team_size']) for t in labels}
+        json.dump({'teams': labels, 'large_count': n_large}, f)
+    return {t: cfg['base_team_size'] for t in labels}, n_large
 
 
 # ----------------------------------------------------------------------------- output
 def describe(problem, assign, travel_source, target):
     p = problem
+    p.apply(assign)
     lines_md = []
     rows_csv = []
     notes_total = 0
@@ -185,6 +188,9 @@ def describe(problem, assign, travel_source, target):
     head = (f"# Schedule for {day} {target.strftime('%B')} {target.day}, {target.year}\n\n"
             f"Travel times: {travel_source}. Teams leave {fmt(p.day_start)}, no waiting between stops, "
             f"back by {fmt(p.day_end)}.\n")
+    big = [t for t in p.teams if p.team_sizes[t] == p.large_size]
+    if big:
+        head += f"\n{p.large_size}-person teams (picked by the program): {', '.join('Team ' + t for t in big)}.\n"
     lines_md.append(head)
     lines_md.append("| Team (people) | Stop | Travel | Start–End | Time in home | Customer | Notes |")
     lines_md.append("|---|---|---|---|---|---|---|")
@@ -233,12 +239,12 @@ def describe(problem, assign, travel_source, target):
         target = p.finish_target
         bal = [(t, f) for t, f, far in finishes if not far]
         lines_md.append("\nLast customer finished: " + ", ".join(
-            f"Team {t} {fmt(f)}{' (far route)' if far else ''}" for t, f, far in finishes) + ".")
+            f"Team {t} {fmt(f)}{' (outlying region)' if far else ''}" for t, f, far in finishes) + ".")
         if len(bal) > 1:
-            lines_md.append(f"Balanced teams (all customers within {p.radius:g} miles of the office): "
+            lines_md.append(f"Balanced teams (only towns within {p.radius:g} miles of the office): "
                             f"spread {max(f for _, f in bal) - min(f for _, f in bal)} min"
                             + (f"; after {fmt(target)}: " + ", ".join(t for t, f in bal if f > target) if any(f > target for _, f in bal) else "")
-                            + ". Teams with a farther customer keep their tight route and aren't balanced.")
+                            + ". Teams with an outlying region keep their route.")
     lines_md.append(f"\nTotal driving: {total_travel} minutes. "
                     + ("Every customer's time window is met." if notes_total == 0
                        else f"{notes_total} stop(s) outside a customer window (bold above)."))
@@ -253,7 +259,7 @@ def main():
     ap.add_argument('--config', default=os.path.join(HERE, 'config.json'))
     ap.add_argument('--date', help='YYYY-MM-DD. Default: tomorrow.')
     ap.add_argument('--teams', help='Team numbers/names, e.g. 1,2,3,6')
-    ap.add_argument('--large', help='Which of those teams have the larger crew, e.g. 1,2')
+    ap.add_argument('--large', help='HOW MANY of the working teams have 3 people, e.g. 2 (the program picks which).')
     ap.add_argument('--seconds', type=int, help='How long to search (default from config.json).')
     ap.add_argument('--estimate', action='store_true', help='Skip Google and use the built-in travel estimate.')
     ap.add_argument('--workers', type=int, help='CPU processes to use (default: all but one).')
@@ -265,7 +271,7 @@ def main():
     target = dt.date.fromisoformat(args.date) if args.date else (dt.datetime.now(tz).date() + dt.timedelta(days=1))
 
     customers = load_customers(args.customers, cfg)
-    team_sizes = get_teams(args, cfg)
+    team_sizes, n_large = get_teams(args, cfg)
     # A customer locked to a team (Team column like "3!") is never moved: if that team isn't
     # working that day, or can't take their Type, they are left off the schedule and listed.
     skipped = []
@@ -285,7 +291,7 @@ def main():
     print(f"\nScheduling {len(customers)} customers on {len(team_sizes)} teams for "
           f"{DAY_NAMES[target.weekday()]} {target} ({source}).")
 
-    problem = Problem(customers, team_sizes, travel, cfg)
+    problem = Problem(customers, team_sizes, travel, cfg, n_large=n_large)
     if problem.priority_warning:
         print("Note: " + problem.priority_warning)
     seconds = args.seconds or cfg['search_seconds']

@@ -38,10 +38,18 @@ def _hm(text):
 
 
 class Problem:
-    def __init__(self, customers, team_sizes, travel, cfg):
+    def __init__(self, customers, team_sizes, travel, cfg, n_large=0):
         self.customers = customers
         self.team_sizes = team_sizes          # {label: people}
         self.teams = list(team_sizes)
+        # Which teams get the larger crew is part of the search (assign['_large']); the number is fixed.
+        self.n_large = n_large
+        self.large_size = cfg['large_team_size']
+        pref = [str(t) for t in cfg.get('large_team_preference', [])]
+        self.large_order = [t for t in pref if t in self.teams] + [t for t in self.teams if t not in pref]
+        self.large_rank_pen = cfg.get('large_rank_penalty', 20)
+        self.prio_order = [str(t) for t in cfg.get('priority_allowed_teams', [])]
+        self.prio_rank_pen = cfg.get('priority_rank_penalty', 10)
         self.travel = travel
         self.office = cfg['office']
         self.day_start = _hm(cfg['day_start'])
@@ -60,6 +68,35 @@ class Problem:
         for c in customers:
             xy = coords.get(city_key(c['city']))
             c['far'] = not (home and xy and _haversine(home, xy) <= radius)
+        # Regions: customers outside the balance radius are kept together by geography.
+        self.travel_w = cfg.get('travel_weight', 1)
+        self.cluster_miles = cfg.get('cluster_miles', 18)
+        self.cluster_pen = cfg.get('cluster_penalty', 60)
+        self.split_pen = cfg.get('split_penalty', 150)
+        region = cfg.get('region_miles', 8)
+        self.xy = [coords.get(city_key(c['city'])) for c in customers]
+        n = len(customers)
+        self.dist = {}
+        for i in range(n):
+            for j in range(i + 1, n):
+                a, b = self.xy[i], self.xy[j]
+                self.dist[(i, j)] = _haversine(a, b) if a and b else 0.0
+        parent = list(range(n))
+
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+        self.close_pairs = [(i, j) for (i, j), d in self.dist.items()
+                            if d <= region and customers[i]['far'] and customers[j]['far']]
+        for i, j in self.close_pairs:
+            parent[find(i)] = find(j)
+        groups = {}
+        for i in range(n):
+            if customers[i]['far']:
+                groups.setdefault(find(i), []).append(i)
+        self.groups = [g for g in groups.values() if len(g) > 1]     # regions with several customers
         self.memo = {}
         tie = cfg.get('same_rank_tiebreak_per_minute', 0)
         for c in customers:
@@ -75,6 +112,12 @@ class Problem:
         self.priority_teams = allowed
         self.priority_set = set(allowed)
 
+    def apply(self, assign):
+        """Set each team's crew size from the assignment's chosen large teams."""
+        large = set(assign.get('_large', ()))
+        for t in self.teams:
+            self.team_sizes[t] = self.large_size if t in large else self.base
+
     def lock_violations(self, assign):
         """Customers whose locked team (Team column ending in !) isn't the team they got."""
         return [self.customers[i]['name'] for t in self.teams for i in assign[t]
@@ -83,6 +126,7 @@ class Problem:
     def strict_violations(self, assign):
         """Customers marked Strict whose marked time is broken: [(name, what)]."""
         out = []
+        self.apply(assign)
         for t in self.teams:
             if not assign[t]:
                 continue
@@ -100,7 +144,7 @@ class Problem:
 
     def run_team(self, team, route):
         """Simulate a team's day. Returns (weighted_violation, travel_minutes, back_minute, stops)."""
-        key = (team, route)
+        key = (team, self.team_sizes[team], route)
         hit = self.memo.get(key)
         if hit is not None:
             return hit
@@ -135,6 +179,9 @@ class Problem:
     def cost(self, assign):
         total = 0
         finishes = []
+        self.apply(assign)
+        for t in assign.get('_large', ()):                 # prefer 3-person crews on 1, 4, 2, 6 first
+            total += self.large_order.index(t) * self.large_rank_pen
         for team in self.teams:
             route = assign[team]
             if not route:
@@ -142,7 +189,20 @@ class Problem:
                     total += BIG
                 continue
             pen, travel, _, stops, _ = self.run_team(team, tuple(route))
-            total += pen * 1000 + travel
+            total += pen * 1000 + travel * self.travel_w
+            if self.prio_order:                            # one-time/initial cleans: prefer 1, 4, 2, 6 in that order
+                for i in route:
+                    if self.customers[i]['type'] in self.priority_types and team in self.prio_order:
+                        total += self.prio_order.index(team) * self.prio_rank_pen
+            far_ids = sorted(i for i in route if self.customers[i]['far'])
+            diam = 0.0
+            for x in range(len(far_ids)):                  # a team's outlying stops must be close together
+                for y in range(x + 1, len(far_ids)):
+                    d = self.dist[(far_ids[x], far_ids[y])]
+                    if d > diam:
+                        diam = d
+            if diam > self.cluster_miles:
+                total += (diam - self.cluster_miles) * self.cluster_pen
             last_out = stops[-1][3]
             if last_out > self.finish_target:          # every team should be out by the target; a
                 total += (last_out - self.finish_target) * self.over_pen   # far team can only shed its near stops
@@ -156,6 +216,16 @@ class Problem:
             if team not in self.priority_set:
                 if any(self.customers[i]['type'] in self.priority_types for i in route):
                     total += BIG
+        if self.close_pairs:                           # one team per region: don't split nearby towns
+            where = {}
+            for team, route in assign.items():
+                if team == '_large':
+                    continue
+                for i in route:
+                    where[i] = team
+            for i, j in self.close_pairs:
+                if where.get(i) != where.get(j):
+                    total += self.split_pen
         if len(finishes) > 1:                          # spread the work evenly across teams
             total += (max(finishes) - min(finishes)) * self.bal_pen
         return total
@@ -163,7 +233,23 @@ class Problem:
 
 def _initial(p, rng):
     a = {t: [] for t in p.teams}
+    a['_large'] = list(p.large_order[:p.n_large])
+    placed = set()
+    for g in p.groups:                      # each region starts on a single team
+        t = rng.choice(p.teams)
+        if any(p.customers[i]['type'] in p.priority_types for i in g) and t not in p.priority_set:
+            t = rng.choice(p.priority_teams)
+        for i in g:
+            c = p.customers[i]
+            tt = c['pref'] if c['lock'] and c['pref'] in p.team_sizes else t
+            a[tt].append(i)
+            placed.add(i)
     for i, c in enumerate(p.customers):
+        if i in placed:
+            continue
+        if c['lock'] and c['pref'] in p.team_sizes:
+            a[c['pref']].append(i)
+            continue
         if c['pref'] in p.team_sizes and (c['type'] not in p.priority_types or c['pref'] in p.priority_set):
             t = c['pref']
         elif c['type'] in p.priority_types:
@@ -171,7 +257,7 @@ def _initial(p, rng):
         else:
             t = rng.choice(p.teams)
         a[t].append(i)
-    for t in a:
+    for t in p.teams:
         rng.shuffle(a[t])
     return a
 
@@ -180,6 +266,21 @@ def _neighbor(p, a, rng):
     b = {t: list(v) for t, v in a.items()}
     r = rng.random()
     t1 = rng.choice(p.teams)
+    if 0 < p.n_large < len(p.teams) and rng.random() < 0.08:   # swap which team has the bigger crew
+        big = rng.choice(b['_large'])
+        small = rng.choice([t for t in p.teams if t not in b['_large']])
+        b['_large'] = [small if t == big else t for t in b['_large']]
+        return b
+    if p.groups and r < 0.15:                     # move a whole region to one team
+        g = rng.choice(p.groups)
+        t2 = rng.choice(p.teams)
+        for t in p.teams:
+            b[t] = [i for i in b[t] if i not in g]
+        for i in g:
+            c = p.customers[i]
+            tt = c['pref'] if c['lock'] and c['pref'] in p.team_sizes else t2
+            b[tt].insert(rng.randint(0, len(b[tt])), i)
+        return b
     if r < 0.45:                                  # move one customer
         if not b[t1]:
             return None

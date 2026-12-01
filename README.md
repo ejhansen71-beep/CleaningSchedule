@@ -11,10 +11,10 @@ Open Terminal in this folder and run:
 There are 6 teams (1-6, listed in `all_teams` in `config.json`). Not all work every day, and each
 can have 2 or 3 people on a given day, so it asks:
 1. **Which teams are working today** (e.g. 1,2,4,6, or `all`)
-2. **Which of those have 3 people** (e.g. 1,2) - the rest have 2
+2. **How many of those have 3 people** (e.g. 2) - the rest have 2; the program decides which
 
 and then schedules **tomorrow**. The default is **all teams** (`default_teams` in `config.json`); your last answer for which teams have 3 people is offered as the default.
-No questions asked: `python3 build_schedule.py --teams 1,2,4,6 --large 1,2`
+No questions asked: `python3 build_schedule.py --teams 1,2,4,6 --large 2`
 A different day: `--date 2026-11-16`. Longer search: `--seconds 180`.
 
 Results print on screen and are saved in `output/schedule_<date>.md` and `.csv`.
@@ -56,7 +56,19 @@ Name, City, Team, Time In Home, Code, Arrive After, Arrive No Later than, Depart
 * Arriving before "Arrive After", starting after "Arrive No Later than", or finishing after
   "Depart before" counts as a violation, in minutes, weighted I=8, O=8, W=4, A=2, M=1. It minimizes
   violations first, then total driving time.
-* **Balance (light)**: travel time and tight town grouping come first. On top of that it nudges every team to finish its last customer by `finish_target` (16:00), and evens out the earliest and latest teams among teams whose customers are all within `balance_radius_miles` (20) of the office. A team with a farther customer keeps its geographic route and is not evened out. Weights: `over_target_penalty`, `balance_penalty` in `config.json`.
+* **Regions come first**: towns farther than `balance_radius_miles` (10) from the office are never used
+  to even out the workload. All customers in one region (towns within `region_miles`, 8, of each
+  other, e.g. Riverside/La Grange or Mokena/New Lenox) are kept on one team (`split_penalty`), and a
+  team's outlying stops must be within `cluster_miles` (18) of each other (`cluster_penalty`).
+  Driving time is weighted `travel_weight` (3x).
+* **Balance (light)**: only Shorewood, Joliet and other towns within 10 miles of the office are
+  moved around to even out the teams. Every team is nudged to finish its last customer by
+  `finish_target` (16:00) (`over_target_penalty`); the teams that only visit those near towns are
+  also evened out against each other (`balance_penalty`).
+* **3-person teams**: you enter HOW MANY teams have 3 people (`--large 2`), and the program picks which
+  ones work best. Ties go to Teams 1, 4, 2, 6, 3, 5 in that order (`large_team_preference`). Type I and O
+  (one-time/initial cleans) can only go on Teams 1, 4, 2, 6, preferred in that order
+  (`priority_allowed_teams`).
 * Every team that is working today gets work. Type I and O customers can only go on Teams 1, 2, 4 or 6
   (`priority_allowed_teams` in `config.json`).
 * Same-city legs are 10 minutes plus the day/rush adjustment.
