@@ -38,15 +38,14 @@ def _hm(text):
 
 
 class Problem:
-    def __init__(self, customers, team_sizes, travel, cfg, large_mode='fixed', large_fixed=()):
+    def __init__(self, customers, team_sizes, travel, cfg, large_mode='fixed', large_fixed=(), n_large=0):
         self.customers = customers
         self.team_sizes = team_sizes          # {label: people}
         self.teams = list(team_sizes)
         # Which teams get the larger crew is part of the search (assign['_large']); the number is fixed.
-        self.large_mode = large_mode               # 'fixed': exactly large_fixed;  'free': program decides
+        self.large_mode = large_mode               # 'fixed': exactly large_fixed;  'count': the program picks n_large teams
         self.large_fixed = list(large_fixed)
-        self.large_cost = cfg.get('large_team_cost', 400)
-        self.max_large = cfg.get('max_large_teams', 99)
+        self.n_large = n_large
         self.large_size = cfg['large_team_size']
         pref = [str(t) for t in cfg.get('large_team_preference', [])]
         self.large_order = [t for t in pref if t in self.teams] + [t for t in self.teams if t not in pref]
@@ -189,10 +188,6 @@ class Problem:
         large = assign.get('_large', ())
         for t in large:                                    # prefer 3-person crews on 1, 4, 2, 6 first
             total += self.large_order.index(t) * self.large_rank_pen
-            if self.large_mode == 'free':                  # a 3-person crew is only used if it earns its keep
-                total += self.large_cost
-        if len(large) > self.max_large:
-            total += BIG
         for team in self.teams:
             route = assign[team]
             if not route:
@@ -248,7 +243,7 @@ class Problem:
 
 def _initial(p, rng):
     a = {t: [] for t in p.teams}
-    a['_large'] = list(p.large_fixed) if p.large_mode == 'fixed' else list(p.large_order[:2])
+    a['_large'] = list(p.large_fixed) if p.large_mode == 'fixed' else list(p.large_order[:p.n_large])
     placed = set()
     for g in p.groups:                      # each region starts on a single team
         t = rng.choice(p.teams)
@@ -281,12 +276,10 @@ def _neighbor(p, a, rng):
     b = {t: list(v) for t, v in a.items()}
     r = rng.random()
     t1 = rng.choice(p.teams)
-    if p.large_mode == 'free' and rng.random() < 0.08:         # add, drop or move a 3-person crew
-        t = rng.choice(p.teams)
-        if t in b['_large']:
-            b['_large'].remove(t)
-        else:
-            b['_large'].append(t)
+    if p.large_mode == 'count' and 0 < p.n_large < len(p.teams) and rng.random() < 0.08:   # move a 3-person crew
+        big = rng.choice(b['_large'])
+        small = rng.choice([t for t in p.teams if t not in b['_large']])
+        b['_large'] = [small if t == big else t for t in b['_large']]
         return b
     if p.groups and r < 0.15:                     # move a whole region to one team
         g = rng.choice(p.groups)

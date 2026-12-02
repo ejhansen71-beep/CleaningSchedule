@@ -141,7 +141,5 @@
   "cluster_penalty": 100,
   "region_miles": 8,
   "split_penalty": 400,
-  "radial_penalty": 12,
-  "large_team_cost": 400,
-  "max_large_teams": 6
+  "radial_penalty": 12
 }
