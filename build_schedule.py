@@ -4,7 +4,7 @@
 Usage:
     python3 build_schedule.py                       # asks which teams are working, schedules tomorrow
     python3 build_schedule.py --date 2026-11-16     # a specific day
-    python3 build_schedule.py --teams 1,2,4,6 --large 2     # no questions asked (2 teams get 3 people; the program picks which)
+    python3 build_schedule.py --teams 1,2,4,6 --large 1,4   # no questions asked (--large 99 = program decides)
     python3 build_schedule.py --customers my_week.csv --seconds 120
 
 See README.md for the customer file format and the travel-time options.
@@ -137,24 +137,21 @@ def ask(prompt, default=None):
 
 
 def get_teams(args, cfg):
-    """Which of the company's teams work today, and HOW MANY of them have 3 people.
-    The program decides which teams get the third person (see solver.py)."""
+    """Which teams work today, and which of them have 3 people.
+    --large 1,4  = exactly those teams have 3 people;  --large 99 = the program decides (how many and which);
+    blank/none = nobody has 3."""
     roster = [str(t) for t in cfg['all_teams']]
     last = load_last()
-    last_n = last.get('large_count', len(last.get('large', [])) if isinstance(last.get('large'), list) else 0)
+    last_large = last.get('large_text', '')
+    interactive = sys.stdin.isatty()
     teams_text, large_text = args.teams, args.large
     if teams_text is None:
-        if not sys.stdin.isatty():
-            teams_text = cfg.get('default_teams', 'all')
-            large_text = str(last_n) if large_text is None else large_text
-        else:
+        if interactive:
             print(f"Teams: {', '.join(roster)}")
             teams_text = ask("Which teams are working today (comma separated, or 'all')",
                              cfg.get('default_teams', 'all'))
-            large_text = ask(f"How many of the working teams will have {cfg['large_team_size']} people? "
-                             f"(the rest have {cfg['base_team_size']}; the program picks which)", str(last_n))
-    elif large_text is None:
-        large_text = str(last_n)
+        else:
+            teams_text = cfg.get('default_teams', 'all')
     if teams_text.strip().lower() == 'all':
         teams_text = ",".join(roster)
     labels = [t.strip() for t in teams_text.split(',') if t.strip()]
@@ -163,15 +160,25 @@ def get_teams(args, cfg):
             raise SystemExit(f"Team '{t}' isn't one of your teams ({', '.join(roster)}). Edit all_teams in config.json to change the list.")
     if len(set(labels)) != len(labels):
         raise SystemExit("Each team can only be listed once.")
-    try:
-        n_large = int((large_text or '0').strip() or 0)
-    except ValueError:
-        raise SystemExit(f"'{large_text}': enter how many teams will have {cfg['large_team_size']} people, as a number (like 2).")
-    if not 0 <= n_large <= len(labels):
-        raise SystemExit(f"{n_large} teams can't have {cfg['large_team_size']} people when only {len(labels)} teams are working.")
+    if large_text is None:
+        if interactive:
+            large_text = ask(f"Which teams will have {cfg['large_team_size']} people? "
+                             f"(e.g. 1,4 - or 99 to let the program decide; blank = none)",
+                             last_large or None)
+        else:
+            large_text = last_large
+    large_text = (large_text or '').strip()
+    if large_text == '99':
+        mode, large = 'free', []
+    else:
+        mode = 'fixed'
+        large = [t.strip() for t in large_text.split(',') if t.strip()]
+        for t in large:
+            if t not in labels:
+                raise SystemExit(f"Team {t} is marked as {cfg['large_team_size']} people but isn't working today ({', '.join(labels)}).")
     with open(LAST_RUN, 'w') as f:
-        json.dump({'teams': labels, 'large_count': n_large}, f)
-    return {t: cfg['base_team_size'] for t in labels}, n_large
+        json.dump({'teams': labels, 'large_text': large_text}, f)
+    return {t: cfg['base_team_size'] for t in labels}, mode, large
 
 
 # ----------------------------------------------------------------------------- output
@@ -190,7 +197,8 @@ def describe(problem, assign, travel_source, target):
             f"back by {fmt(p.day_end)}.\n")
     big = [t for t in p.teams if p.team_sizes[t] == p.large_size]
     if big:
-        head += f"\n{p.large_size}-person teams (picked by the program): {', '.join('Team ' + t for t in big)}.\n"
+        how = ' (chosen by the program)' if p.large_mode == 'free' else ''
+        head += f"\n{p.large_size}-person teams{how}: {', '.join('Team ' + t for t in big)}.\n"
     lines_md.append(head)
     lines_md.append("| Team (people) | Stop | Travel | Start–End | Time in home | Customer | Notes |")
     lines_md.append("|---|---|---|---|---|---|---|")
@@ -259,7 +267,7 @@ def main():
     ap.add_argument('--config', default=os.path.join(HERE, 'config.json'))
     ap.add_argument('--date', help='YYYY-MM-DD. Default: tomorrow.')
     ap.add_argument('--teams', help='Team numbers/names, e.g. 1,2,3,6')
-    ap.add_argument('--large', help='HOW MANY of the working teams have 3 people, e.g. 2 (the program picks which).')
+    ap.add_argument('--large', help='Which teams have 3 people, e.g. 1,4 - or 99 to let the program decide.')
     ap.add_argument('--seconds', type=int, help='How long to search (default from config.json).')
     ap.add_argument('--estimate', action='store_true', help='Skip Google and use the built-in travel estimate.')
     ap.add_argument('--workers', type=int, help='CPU processes to use (default: all but one).')
@@ -271,7 +279,7 @@ def main():
     target = dt.date.fromisoformat(args.date) if args.date else (dt.datetime.now(tz).date() + dt.timedelta(days=1))
 
     customers = load_customers(args.customers, cfg)
-    team_sizes, n_large = get_teams(args, cfg)
+    team_sizes, large_mode, large_fixed = get_teams(args, cfg)
     # A customer locked to a team (Team column like "3!") is never moved: if that team isn't
     # working that day, or can't take their Type, they are left off the schedule and listed.
     skipped = []
@@ -291,7 +299,7 @@ def main():
     print(f"\nScheduling {len(customers)} customers on {len(team_sizes)} teams for "
           f"{DAY_NAMES[target.weekday()]} {target} ({source}).")
 
-    problem = Problem(customers, team_sizes, travel, cfg, n_large=n_large)
+    problem = Problem(customers, team_sizes, travel, cfg, large_mode=large_mode, large_fixed=large_fixed)
     if problem.priority_warning:
         print("Note: " + problem.priority_warning)
     seconds = args.seconds or cfg['search_seconds']

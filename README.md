@@ -11,7 +11,7 @@ Open Terminal in this folder and run:
 There are 6 teams (1-6, listed in `all_teams` in `config.json`). Not all work every day, and each
 can have 2 or 3 people on a given day, so it asks:
 1. **Which teams are working today** (e.g. 1,2,4,6, or `all`)
-2. **How many of those have 3 people** (e.g. 2) - the rest have 2; the program decides which
+2. **Which teams have 3 people** (e.g. 1,4, or 99 to let the program decide) - the rest have 2
 
 and then schedules **tomorrow**. The default is **all teams** (`default_teams` in `config.json`); your last answer for which teams have 3 people is offered as the default.
 No questions asked: `python3 build_schedule.py --teams 1,2,4,6 --large 2`
@@ -65,10 +65,14 @@ Name, City, Team, Time In Home, Code, Arrive After, Arrive No Later than, Depart
   moved around to even out the teams. Every team is nudged to finish its last customer by
   `finish_target` (16:00) (`over_target_penalty`); the teams that only visit those near towns are
   also evened out against each other (`balance_penalty`).
-* **3-person teams**: you enter HOW MANY teams have 3 people (`--large 2`), and the program picks which
-  ones work best. Ties go to Teams 1, 4, 2, 6, 3, 5 in that order (`large_team_preference`). Type I and O
-  (one-time/initial cleans) can only go on Teams 1, 4, 2, 6, preferred in that order
-  (`priority_allowed_teams`).
+* **3-person teams**: say which teams have 3 people (`--large 1,4`), or enter `99` to let the program
+  decide how many and which (a 3-person crew is only used when it pays for itself:
+  `large_team_cost`, up to `max_large_teams`). Ties go to Teams 1, 4, 2, 6, 3, 5 in that order
+  (`large_team_preference`). Type I and O (one-time/initial cleans) can only go on Teams 1, 4, 2, 6,
+  preferred in that order (`priority_allowed_teams`).
+* **No out-and-back detours**: a route should move steadily away from the office and back (for example
+  Channahon > Morris > Coal City > Braidwood > Wilmington), never Coal City > Channahon > Braidwood
+  (`radial_penalty`).
 * Every team that is working today gets work. Type I and O customers can only go on Teams 1, 2, 4 or 6
   (`priority_allowed_teams` in `config.json`).
 * Same-city legs are 10 minutes plus the day/rush adjustment.

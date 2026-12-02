@@ -38,12 +38,15 @@ def _hm(text):
 
 
 class Problem:
-    def __init__(self, customers, team_sizes, travel, cfg, n_large=0):
+    def __init__(self, customers, team_sizes, travel, cfg, large_mode='fixed', large_fixed=()):
         self.customers = customers
         self.team_sizes = team_sizes          # {label: people}
         self.teams = list(team_sizes)
         # Which teams get the larger crew is part of the search (assign['_large']); the number is fixed.
-        self.n_large = n_large
+        self.large_mode = large_mode               # 'fixed': exactly large_fixed;  'free': program decides
+        self.large_fixed = list(large_fixed)
+        self.large_cost = cfg.get('large_team_cost', 400)
+        self.max_large = cfg.get('max_large_teams', 99)
         self.large_size = cfg['large_team_size']
         pref = [str(t) for t in cfg.get('large_team_preference', [])]
         self.large_order = [t for t in pref if t in self.teams] + [t for t in self.teams if t not in pref]
@@ -97,6 +100,9 @@ class Problem:
             if customers[i]['far']:
                 groups.setdefault(find(i), []).append(i)
         self.groups = [g for g in groups.values() if len(g) > 1]     # regions with several customers
+        self.radial_pen = cfg.get('radial_penalty', 12)
+        self.d0 = [(_haversine(home, xy) if home and xy else 0.0) for xy in
+                   (coords.get(city_key(c['city'])) for c in customers)]
         self.memo = {}
         tie = cfg.get('same_rank_tiebreak_per_minute', 0)
         for c in customers:
@@ -180,8 +186,13 @@ class Problem:
         total = 0
         finishes = []
         self.apply(assign)
-        for t in assign.get('_large', ()):                 # prefer 3-person crews on 1, 4, 2, 6 first
+        large = assign.get('_large', ())
+        for t in large:                                    # prefer 3-person crews on 1, 4, 2, 6 first
             total += self.large_order.index(t) * self.large_rank_pen
+            if self.large_mode == 'free':                  # a 3-person crew is only used if it earns its keep
+                total += self.large_cost
+        if len(large) > self.max_large:
+            total += BIG
         for team in self.teams:
             route = assign[team]
             if not route:
@@ -194,6 +205,10 @@ class Problem:
                 for i in route:
                     if self.customers[i]['type'] in self.priority_types and team in self.prio_order:
                         total += self.prio_order.index(team) * self.prio_rank_pen
+            seq = [0.0] + [self.d0[i] for i in route] + [0.0]      # distance from the office along the route
+            excess = sum(abs(seq[k + 1] - seq[k]) for k in range(len(seq) - 1)) - 2 * max(seq)
+            if excess > 0:                                 # out-and-back detours (e.g. Coal City > Channahon > Braidwood)
+                total += excess * self.radial_pen
             far_ids = sorted(i for i in route if self.customers[i]['far'])
             diam = 0.0
             for x in range(len(far_ids)):                  # a team's outlying stops must be close together
@@ -233,7 +248,7 @@ class Problem:
 
 def _initial(p, rng):
     a = {t: [] for t in p.teams}
-    a['_large'] = list(p.large_order[:p.n_large])
+    a['_large'] = list(p.large_fixed) if p.large_mode == 'fixed' else list(p.large_order[:2])
     placed = set()
     for g in p.groups:                      # each region starts on a single team
         t = rng.choice(p.teams)
@@ -266,10 +281,12 @@ def _neighbor(p, a, rng):
     b = {t: list(v) for t, v in a.items()}
     r = rng.random()
     t1 = rng.choice(p.teams)
-    if 0 < p.n_large < len(p.teams) and rng.random() < 0.08:   # swap which team has the bigger crew
-        big = rng.choice(b['_large'])
-        small = rng.choice([t for t in p.teams if t not in b['_large']])
-        b['_large'] = [small if t == big else t for t in b['_large']]
+    if p.large_mode == 'free' and rng.random() < 0.08:         # add, drop or move a 3-person crew
+        t = rng.choice(p.teams)
+        if t in b['_large']:
+            b['_large'].remove(t)
+        else:
+            b['_large'].append(t)
         return b
     if p.groups and r < 0.15:                     # move a whole region to one team
         g = rng.choice(p.groups)
