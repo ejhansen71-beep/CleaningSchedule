@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 .DS_Store
 customers.csv
+
+customers *.csv
+customers_*.csv

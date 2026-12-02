@@ -100,6 +100,8 @@ class Problem:
                 groups.setdefault(find(i), []).append(i)
         self.groups = [g for g in groups.values() if len(g) > 1]     # regions with several customers
         self.radial_pen = cfg.get('radial_penalty', 12)
+        self.detour_miles = cfg.get('detour_miles', 8)          # a nearby stop between two outlying stops may add at most this much driving
+        self.detour_pen = cfg.get('detour_penalty', 300)
         self.d0 = [(_haversine(home, xy) if home and xy else 0.0) for xy in
                    (coords.get(city_key(c['city'])) for c in customers)]
         self.memo = {}
@@ -204,6 +206,14 @@ class Problem:
             excess = sum(abs(seq[k + 1] - seq[k]) for k in range(len(seq) - 1)) - 2 * max(seq)
             if excess > 0:                                 # out-and-back detours (e.g. Coal City > Channahon > Braidwood)
                 total += excess * self.radial_pen
+            for k in range(1, len(route) - 1):             # a near stop wedged between two outlying stops
+                a, n_, b = route[k - 1], route[k], route[k + 1]
+                if self.customers[n_]['far'] or not (self.customers[a]['far'] and self.customers[b]['far']):
+                    continue
+                dab = self.dist[(min(a, b), max(a, b))]
+                dd = (self.dist[(min(a, n_), max(a, n_))] + self.dist[(min(n_, b), max(n_, b))]) - dab
+                if dd > self.detour_miles:
+                    total += (dd - self.detour_miles) * self.detour_pen
             far_ids = sorted(i for i in route if self.customers[i]['far'])
             diam = 0.0
             for x in range(len(far_ids)):                  # a team's outlying stops must be close together
