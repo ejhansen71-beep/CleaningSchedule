@@ -50,7 +50,7 @@ is a sample. You can paste straight from Excel (tab separated).
 | **Time In Home** | Minutes for a **2-person** team. A 3-person team's time is multiplied by 2/3. |
 | **Code** | One character that fills the three time columns from the `arrival_codes` table in `config.json` (leave those columns blank). Code **`C`** = custom: put Arrive After, Arrive No Later than and Depart Before in the three columns right after Code. Times can be `0800` or `08:00`. An unknown code stops the run and names the customer. |
 | **Type** | `I`, `O`, `W`, `A`, `M`. Priority: I = O > W > A > M. Within the same rank, the longer Time In Home goes first. |
-| **Strict** | Blank = normal (soft) times. `Y` = all three times must be met. `A` = arrival times only. `D` = leave-before only. |
+| **Strict** | Blank = normal. **Any mark (e.g. `Y`) = everything in that row must be followed, no flexibility:** the Team column is treated as locked (same as `3!`) and Arrive After, Arrive No Later than and Depart Before must all be met. |
 
 ---
 
@@ -63,8 +63,8 @@ number below can be changed in `config.json`.
 
 | # | Rule | Detail |
 |---|---|---|
-| 1 | **Locked team** | A customer marked `3!` is never moved. If their team isn't working that day (or can't take their Type) they are left off and listed as NOT SCHEDULED. |
-| 2 | **Strict times** | A time marked Strict is never traded for driving time or balance. If it truly can't be met, the run prints a WARNING naming the customer and marks the row "STRICT TIME NOT MET". |
+| 1 | **Locked team** | A customer marked `3!`, or any customer with a mark in Strict and a Team, is never moved. If their team isn't working that day (or can't take their Type) they are left off and listed as NOT SCHEDULED. |
+| 2 | **Strict rows** | A row marked Strict has its team and all three times followed exactly, and is never traded for driving time, balance or any other rule. If the times truly can't be met, the run prints a WARNING naming the customer and marks the row "STRICT TIME NOT MET". |
 | 3 | **Who may do I and O cleans** | Only Teams 1, 4, 2, 6, preferred in that order (`priority_allowed_teams`). |
 | 4 | **Every working team gets work** | `use_all_teams` |
 

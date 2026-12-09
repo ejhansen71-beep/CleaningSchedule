@@ -106,12 +106,10 @@ def load_customers(path, cfg):
                 after, late, depart = hm(r[ix['after']]), hm(r[ix['late']]), hm(r[ix['dep']])
         except ValueError as e:
             raise SystemExit(f"Line {line_no} ({name}): {e}")
-        strict = r[strict_ix].strip().upper() if strict_ix is not None else ''
-        if strict in ('YES', 'X', '1', 'TRUE'):
-            strict = 'Y'
-        if strict not in ('', 'Y', 'A', 'D'):
-            raise SystemExit(f"Line {line_no} ({name}): Strict must be blank, Y (honor all times), "
-                             "A (arrival only) or D (leave-before only).")
+        strict = r[strict_ix].strip() if strict_ix is not None else ''
+        strict = 'Y' if strict else ''          # any mark in Strict = follow everything in this row
+        if strict and team:
+            lock = True                          # ...including the Team column
         customers.append(dict(
             strict=strict, lock=lock, name=name, city=city, pref=team if team else None,
             minutes=int(r[ix['mins']]), after=after, late=late,

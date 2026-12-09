@@ -29,7 +29,7 @@ from travel import _haversine, _load_coords, city_key
 
 BIG = 1_000_000
 LOCK = 10_000_000   # a customer whose team is locked on another team
-STRICT = 1000      # a minute past a time marked Strict costs this much more than the same minute otherwise
+STRICT = 100000    # a minute past a time marked Strict costs this much more than the same minute otherwise (more than LOCK)
 
 
 def _hm(text):
