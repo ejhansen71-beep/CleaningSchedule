@@ -69,11 +69,11 @@ def load_customers(path, cfg):
     strict_ix = next((k for k, h in enumerate(header) if h.startswith('strict') or h.startswith('must')), None)
     has_code = any(h == 'code' for h in header)
     if has_code:
-        ix = dict(name=col('name'), city=col('city'), team=col('team'), mins=col('time in home'),
+        ix = dict(name=col('last', 'name'), city=col('city'), team=col('team'), mins=col('time in home'),
                   code=header.index('code'), type=col('type'))
         codes = {str(k).strip().upper(): v for k, v in cfg['arrival_codes'].items()}
     else:        # older files with the three time columns spelled out
-        ix = dict(name=col('name'), city=col('city'), team=col('team'), mins=col('time in home'),
+        ix = dict(name=col('last', 'name'), city=col('city'), team=col('team'), mins=col('time in home'),
                   after=col('arrive after'), late=col('arrive no later'), dep=col('depart'), type=col('type'))
     abbr = load_city_abbr()
     customers = []
@@ -82,6 +82,8 @@ def load_customers(path, cfg):
             continue
         r = list(r) + [''] * (len(header) + 4 - len(r))
         name = r[ix['name']].strip().rstrip(',').strip()
+        if 'first' in header and r[header.index('first')].strip():
+            name = f"{name}, {r[header.index('first')].strip()}"
         city = r[ix['city']].strip().rstrip(',').strip()
         city = abbr.get(city.split(',')[0].strip().lower(), city)     # abbreviation -> city name
         if ',' not in city:
@@ -106,10 +108,15 @@ def load_customers(path, cfg):
                 after, late, depart = hm(r[ix['after']]), hm(r[ix['late']]), hm(r[ix['dep']])
         except ValueError as e:
             raise SystemExit(f"Line {line_no} ({name}): {e}")
-        strict = r[strict_ix].strip() if strict_ix is not None else ''
-        strict = 'Y' if strict else ''          # any mark in Strict = follow everything in this row
-        if strict and team:
-            lock = True                          # ...including the Team column
+        # Strict flag: Y = team and times, R = route (team) only, C = times (code) only
+        flag = r[strict_ix].strip().upper() if strict_ix is not None else ''
+        if flag not in ('', 'Y', 'R', 'C'):
+            raise SystemExit(f"Line {line_no} ({name}): Strict '{flag}' must be Y, R, C or blank.")
+        if flag == 'R' and not team:
+            raise SystemExit(f"Line {line_no} ({name}): Strict 'R' needs a number in the Team column.")
+        if flag in ('Y', 'R') and team:
+            lock = True
+        strict = 'Y' if flag in ('Y', 'C') else ''     # 'strict' = the times must be met
         customers.append(dict(
             strict=strict, lock=lock, name=name, city=city, pref=team if team else None,
             minutes=int(r[ix['mins']]), after=after, late=late,
@@ -194,6 +201,49 @@ def get_teams(args, cfg):
 
 
 # ----------------------------------------------------------------------------- output
+def clock(text):
+    """'13:05' -> '1:05 pm'."""
+    h, m = map(int, text.split(':'))
+    return f"{h % 12 or 12}:{m:02d} {'am' if h < 12 else 'pm'}"
+
+
+def screen_report(rows, target, source, total_travel, outside, skipped, color=None):
+    """The schedule laid out for the terminal, one block per team."""
+    if color is None:
+        color = sys.stdout.isatty()
+
+    def paint(text, style):
+        return f"\033[{style}m{text}\033[0m" if color else text
+
+    wide = 78
+    out = ['=' * wide, paint(f" SCHEDULE  {target:%A %B} {target.day}, {target.year}", '1'),
+           f" Travel times: {source}", '=' * wide]
+    team = None
+    for t, size, stop, name, city, kind, drive, start, end, home, note in rows:
+        if t != team:
+            team = t
+            back = next(r[7] for r in rows if r[0] == t and r[2] == 'Return')
+            title = f" TEAM {t}  ({size} people)"
+            out += ['', paint(f"{title}{'back ' + clock(back):>{wide - len(title)}}", '1;7'),
+                    f"  #  {'Start':<10}{'End':<10}{'Customer':<22}{'City':<15}{'Type':<5}{'Home':>4}{'Drive':>6}"]
+        if stop == 'Return':
+            out.append(f"     Return to office{drive:>58}")
+            continue
+        out.append(f"  {stop:<3}{clock(start):<10}{clock(end):<10}{name[:21]:<22}"
+                   f"{city.split(',')[0][:14]:<15}{kind:<5}{home:>4}{drive:>6}")
+        if note:
+            problem = any(w in note for w in ('STRICT', 'min ', 'prefers'))
+            out.append('     ' + paint('> ' + note, '1;33' if problem else '2'))
+    out += ['', '=' * wide, f" Total driving: {total_travel} minutes"]
+    out.append(" Every customer's time window is met." if not outside else
+               paint(f" {outside} stop(s) outside a customer's time window - see the > lines.", '1;33'))
+    if skipped:
+        out.append(paint(' NOT SCHEDULED:', '1;31'))
+        out += [paint(f"   {n}  ({why})", '1;31') for n, why in skipped]
+    out.append('=' * wide)
+    return '\n'.join(out)
+
+
 def describe(problem, assign, travel_source, target):
     p = problem
     p.apply(assign)
@@ -236,7 +286,12 @@ def describe(problem, assign, travel_source, target):
                 notes.insert(0, "STRICT TIME NOT MET")
             if notes:
                 notes_total += 1
-            if c['lock'] and c['pref'] == t:
+            team_locked = c['lock'] and c['pref'] == t
+            if sm:     # Strict times: show what has to be met
+                what = f"Team {t} and time locked" if team_locked else "Time locked"
+                notes.append(f"{what}: arrive {clock(fmt(c['after']))} to {clock(fmt(c['late']))}, "
+                             f"leave by {clock(fmt(c['depart']))}")
+            elif team_locked:
                 notes.append(f"Team {t} locked")
             if c['pref'] and c['pref'] != t:
                 moved += 1
@@ -292,6 +347,13 @@ def main():
     target = dt.date.fromisoformat(args.date) if args.date else (dt.datetime.now(tz).date() + dt.timedelta(days=1))
 
     customers = load_customers(args.customers, cfg)
+    import custom_times
+    added, differ = custom_times.save_from(args.customers)
+    if added:
+        print('Saved new custom times: ' + '; '.join(added))
+    if differ:
+        print('NOTE: using the times in the customers file, which differ from custom_times.csv, for: '
+              + '; '.join(differ) + '. Edit custom_times.csv to change them for good.')
     team_sizes, large_mode, large_fixed, n_large = get_teams(args, cfg)
     # A customer locked to a team (Team column like "3!") is never moved: if that team isn't
     # working that day, or can't take their Type, they are left off the schedule and listed.
@@ -340,8 +402,7 @@ def main():
     md, rows, total_travel, outside = describe(problem, assign, source, target)
     if skipped:
         md += "\n**NOT SCHEDULED (locked team):** " + "; ".join(f"{n} ({why})" for n, why in skipped) + "\n"
-        print("NOT SCHEDULED: " + "; ".join(f"{n} ({why})" for n, why in skipped))
-    print("\n" + md)
+    print("\n" + screen_report(rows, target, source, total_travel, outside, skipped))
 
     out_dir = os.path.join(HERE, 'output')
     os.makedirs(out_dir, exist_ok=True)

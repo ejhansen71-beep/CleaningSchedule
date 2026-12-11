@@ -79,7 +79,7 @@ class TravelTable:
 
 
 def _extra(cfg, weekday, minute):
-    """Day-of-week plus rush-hour adjustment (estimate mode and same-city legs)."""
+    """Day-of-week plus rush-hour adjustment (estimate mode)."""
     t = cfg['traffic']
     extra = t['day_extra_minutes'][DAY_NAMES[weekday]]
     for start, end in t['rush_windows']:
@@ -87,6 +87,13 @@ def _extra(cfg, weekday, minute):
             extra += t['rush_extra_minutes']
             break
     return extra
+
+
+def _same_city(cfg, minute):
+    """In-town leg: same_city_minutes, plus the rush-hour extra. No day-of-week extra."""
+    t = cfg['traffic']
+    rush = any(_hm(start) <= minute < _hm(end) for start, end in t['rush_windows'])
+    return int(round(cfg['same_city_minutes'] + (t['rush_extra_minutes'] if rush else 0)))
 
 
 def _load_coords():
@@ -114,7 +121,6 @@ def _estimate_table(cities, cfg, target):
     coords = _load_coords()
     bin_minutes = 30
     table, same = {}, {}
-    base_same = cfg['same_city_minutes']
     weekday = target.weekday()
     for k in range(6 * 2, 21 * 2 + 1):          # 06:00 .. 21:00
         minute = k * bin_minutes
@@ -125,7 +131,7 @@ def _estimate_table(cities, cfg, target):
                 if a != b:
                     t[(a, b)] = int(round(_baseline(a, b, coords) + extra))
         table[k] = t
-        same[k] = int(round(base_same + extra))
+        same[k] = _same_city(cfg, minute)
     return TravelTable(bin_minutes, table, same)
 
 
@@ -185,7 +191,7 @@ def _google_table(cities, cfg, target, api_key):
                         raise SystemExit(f"Google returned no route from {a} to {b}.")
                     t[(a, b)] = int(math.ceil(mins))
         table[k] = t
-        same[k] = int(round(cfg['same_city_minutes'] + _extra(cfg, weekday, hour * 60)))
+        same[k] = _same_city(cfg, hour * 60)
     return TravelTable(bin_minutes, table, same)
 
 

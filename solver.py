@@ -236,7 +236,7 @@ class Problem:
             if team not in self.priority_set:
                 if any(self.customers[i]['type'] in self.priority_types for i in route):
                     total += BIG
-        if self.close_pairs:                           # one team per region: don't split nearby towns
+        if self.close_pairs:                           # one team per region: a tie-breaker, below driving time
             where = {}
             for team, route in assign.items():
                 if team == '_large':

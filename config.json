@@ -140,7 +140,7 @@
   "cluster_miles": 18,
   "cluster_penalty": 100,
   "region_miles": 8,
-  "split_penalty": 400,
+  "split_penalty": 1,
   "radial_penalty": 12,
   "detour_miles": 8,
   "detour_penalty": 300
